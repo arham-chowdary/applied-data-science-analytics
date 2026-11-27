@@ -1,0 +1,2823 @@
+---
+title: "FIT5145 Assignment 4 — Tasks B and C"
+author: "Arham Chowdary"
+date: "2026-10-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+# Task B: Exploratory Data Analysis
+
+## Question 1: Property Transactions by Suburb
+```{r}
+library(readr)
+library(dplyr)
+
+property_q1 <- read_csv(
+  "property_transaction_victoria.csv",
+  col_select = c(id, suburb, badge, sold_date),
+  col_types = cols(.default = col_character()),
+  show_col_types = FALSE
+)
+
+dim(property_q1)
+table(property_q1$badge, useNA = "ifany")
+```
+### Data Cleaning and Identifying the Top Suburbs
+
+```{r}
+sold_clean <- property_q1 %>%
+  filter(badge == "Sold") %>%
+  distinct(id, .keep_all = TRUE) %>%
+  mutate(
+    sold_date = as.Date(sold_date, format = "%Y-%m-%d"),
+    year = as.integer(format(sold_date, "%Y"))
+  )
+
+sold_valid <- sold_clean %>%
+  filter(!is.na(sold_date))
+
+top_suburbs <- sold_valid %>%
+  count(suburb, name = "transactions", sort = TRUE) %>%
+  head(10)
+
+top_suburbs
+```
+### Monthly Property Transactions in 2022
+
+```{r}
+monthly_2022 <- sold_valid %>%
+  filter(
+    year == 2022,
+    suburb %in% top_suburbs$suburb[1:3]
+  ) %>%
+  mutate(
+    month = as.integer(format(sold_date, "%m"))
+  ) %>%
+  count(suburb, month, name = "transactions") %>%
+  arrange(suburb, month)
+
+print(monthly_2022, n = Inf)
+```
+### Visualisation: Monthly Property Transactions in 2022
+
+```{r}
+library(ggplot2)
+library(tidyr)
+
+# Include all 12 months for each suburb
+monthly_2022_complete <- monthly_2022 %>%
+  complete(
+    suburb,
+    month = 1:12,
+    fill = list(transactions = 0)
+  )
+
+# Create the line chart
+ggplot(
+  monthly_2022_complete,
+  aes(x = month, y = transactions, colour = suburb, group = suburb)
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(
+    breaks = 1:12,
+    labels = month.abb
+  ) +
+  labs(
+    title = "Monthly Property Transactions in 2022",
+    subtitle = "Melbourne, Toorak and Clyde North",
+    x = "Month",
+    y = "Number of Transactions",
+    colour = "Suburb"
+  ) +
+  theme_minimal()
+```
+### Interpretation of Results
+
+The analysis examined property transaction records from **2010 to 2023** to identify the three Melbourne suburbs with the highest recorded property sales and investigate their monthly transaction patterns during 2022.
+
+The original dataset contained **418,390 records**, of which **418,369 were classified as sold properties**. During data preprocessing, **1,755 duplicate transaction records** were removed, and **5,185 records with missing or invalid sale dates** were excluded. This resulted in **411,429 valid dated transactions** for the analysis.
+
+The three suburbs with the highest recorded property transactions were **Melbourne (3,530 transactions), Toorak (2,897 transactions), and Clyde North (2,087 transactions)**. Melbourne recorded the highest overall transaction count, followed by Toorak and Clyde North.
+
+The monthly transaction analysis for **2022** revealed different patterns across these suburbs. **Clyde North** experienced the greatest monthly fluctuations, reaching a peak of **70 transactions in August**. **Melbourne** demonstrated relatively consistent transaction activity throughout the year, recording its highest monthly count of **47 transactions in October**. **Toorak** generally recorded fewer monthly transactions, reaching its highest count of **32 transactions in May**. No transactions were recorded for Toorak in December 2022 in the filtered dataset.
+
+These findings highlight differences in property transaction activity across the three suburbs. Clyde North demonstrated greater monthly variation, while Melbourne maintained a comparatively stable transaction pattern. Although Toorak ranked second in total transactions across 2010–2023, it recorded lower monthly transaction counts than the other two suburbs throughout most of 2022.
+
+However, the analysis has several limitations. The dataset may not capture every property transaction in Greater Melbourne, and records with missing sale dates were excluded. Additionally, the absence of recorded transactions for Toorak in December 2022 does not necessarily indicate that no actual sales occurred during that month.
+
+Overall, the analysis demonstrates that **long-term transaction rankings do not necessarily reflect monthly transaction activity in a particular year**. Comparing annual and monthly transaction patterns provides a more comprehensive understanding of differences in the recorded property market activity across Melbourne suburbs.
+
+## Question 2: Important Keywords Affecting Property Prices
+
+### Data Inspection
+
+```{r}
+# Read a small preview of the relevant columns
+property_q2_preview <- read_csv(
+  "property_transaction_victoria.csv",
+  col_select = c(id, badge, property_type, price, description),
+  col_types = cols(.default = col_character()),
+  n_max = 10,
+  show_col_types = FALSE
+)
+
+# Display price information and shortened descriptions
+property_q2_preview %>%
+  mutate(
+    description = substr(description, 1, 100)
+  ) %>%
+  select(id, badge, property_type, price, description)
+```
+### Sampling 10% of the Original Dataset
+
+```{r}
+# Set a seed to make the random sample reproducible
+set.seed(5145)
+
+# Read the dataset in chunks and sample 10% from each
+property_sample <- read_csv_chunked(
+  "property_transaction_victoria.csv",
+  callback = DataFrameCallback$new(function(x, pos) {
+    dplyr::slice_sample(x, prop = 0.10)
+  }),
+  chunk_size = 10000,
+  col_types = cols_only(
+    id = col_character(),
+    badge = col_character(),
+    suburb = col_character(),
+    property_type = col_character(),
+    price = col_character(),
+    bedrooms = col_character(),
+    bathrooms = col_character(),
+    description = col_character()
+  ),
+  show_col_types = FALSE
+)
+
+# Verify the sample size
+nrow(property_sample)
+
+# Calculate the percentage sampled
+round(nrow(property_sample) / nrow(property_q1) * 100, 2)
+
+# Check missing descriptions and prices
+sum(is.na(property_sample$description))
+sum(is.na(property_sample$price))
+```
+### Identifying Valid and Invalid Property Prices
+
+```{r}
+# Remove unnecessary spaces from price values
+price_text <- trimws(property_sample$price)
+
+# Identify prices written as dollar amounts
+valid_price <- !is.na(price_text) &
+  grepl("^\\$[0-9][0-9,]*(\\.[0-9]{1,2})?$", price_text)
+
+# Count valid and invalid price formats
+cat("Total sampled properties:", nrow(property_sample), "\n")
+cat("Valid price formats:", sum(valid_price), "\n")
+cat("Invalid or missing price formats:", sum(!valid_price), "\n")
+
+# Examine the most common invalid price entries
+property_sample %>%
+  filter(!valid_price) %>%
+  count(price, sort = TRUE) %>%
+  head(15)
+```
+### Cleaning Property Prices and Descriptions
+
+```{r}
+# Keep properties with exact prices and usable descriptions
+property_q2_clean <- property_sample %>%
+  filter(
+    badge == "Sold",
+    !is.na(price),
+    grepl("^\\$[0-9][0-9,]*(\\.[0-9]{1,2})?$", trimws(price)),
+    !is.na(description),
+    trimws(description) != ""
+  ) %>%
+  mutate(
+    price_numeric = as.numeric(gsub("[$,]", "", price))
+  ) %>%
+  filter(price_numeric > 0)
+
+# Display the number of usable records
+cat("Properties available for analysis:", nrow(property_q2_clean), "\n")
+
+# Examine the distribution of property prices
+summary(property_q2_clean$price_numeric)
+
+# Examine the most common property types
+property_q2_clean %>%
+  count(property_type, sort = TRUE) %>%
+  head(10)
+```
+### Investigation of Unusual Property Prices
+
+```{r}
+# Count potentially unusual property prices
+property_q2_clean %>%
+  summarise(
+    total_properties = n(),
+    prices_below_50000 = sum(price_numeric < 50000),
+    prices_above_10000000 = sum(price_numeric > 10000000),
+    median_price = median(price_numeric)
+  )
+
+# Examine the 10 lowest-priced properties
+property_q2_clean %>%
+  arrange(price_numeric) %>%
+  select(id, suburb, property_type, price_numeric) %>%
+  head(10)
+
+# Examine the 10 highest-priced properties
+property_q2_clean %>%
+  arrange(desc(price_numeric)) %>%
+  select(id, suburb, property_type, price_numeric) %>%
+  head(10)
+```
+### Further Investigation of Extreme Property Prices
+
+```{r}
+# Inspect the most extreme property prices
+extreme_properties <- property_q2_clean %>%
+  filter(
+    price_numeric < 50000 |
+    price_numeric > 20000000
+  ) %>%
+  mutate(
+    description_preview = substr(description, 1, 150)
+  ) %>%
+  select(
+    id,
+    suburb,
+    property_type,
+    price_numeric,
+    description_preview
+  )
+
+# Display the three highest-priced properties
+extreme_properties %>%
+  arrange(desc(price_numeric)) %>%
+  head(3)
+
+# Display the five lowest-priced properties
+extreme_properties %>%
+  arrange(price_numeric) %>%
+  head(5)
+
+# Examine the price distribution
+quantile(
+  property_q2_clean$price_numeric,
+  probs = c(0.01, 0.05, 0.50, 0.95, 0.99),
+  na.rm = TRUE
+)
+```
+### Preparing Property Descriptions for Text Analysis
+
+```{r}
+library(tidytext)
+
+# Exclude suspiciously low prices
+property_q2_analysis <- property_q2_clean %>%
+  filter(price_numeric >= 50000) %>%
+  distinct(id, .keep_all = TRUE)
+
+# Check the remaining number of properties
+cat("Properties retained:", nrow(property_q2_analysis), "\n")
+
+# Extract individual words from property descriptions
+property_words <- property_q2_analysis %>%
+  select(id, description) %>%
+  unnest_tokens(word, description)
+
+# Remove common English words
+property_words_clean <- property_words %>%
+  anti_join(stop_words, by = "word") %>%
+  filter(
+    nchar(word) >= 4,
+    !grepl("^[0-9]+$", word)
+  )
+
+# Count how many different properties mention each word
+keyword_frequency <- property_words_clean %>%
+  distinct(id, word) %>%
+  count(word, sort = TRUE, name = "property_count")
+
+# Display the 20 most frequently mentioned words
+head(keyword_frequency, 20)
+```
+### Keyword Association with Property Prices
+
+```{r}
+# Calculate the median price within each suburb and property type
+property_comparable <- property_q2_analysis %>%
+  group_by(suburb, property_type) %>%
+  mutate(
+    group_size = n(),
+    group_median = median(price_numeric)
+  ) %>%
+  ungroup() %>%
+  filter(group_size >= 10, group_median > 0) %>%
+  mutate(
+    relative_log_price = log(price_numeric / group_median)
+  )
+
+# Match property descriptions to their relative prices
+keyword_effects <- property_words_clean %>%
+  distinct(id, word) %>%
+  inner_join(
+    property_comparable %>%
+      select(id, relative_log_price),
+    by = "id"
+  ) %>%
+  group_by(word) %>%
+  summarise(
+    properties = n(),
+    median_relative_price = median(relative_log_price),
+    .groups = "drop"
+  ) %>%
+  filter(properties >= 300) %>%
+  mutate(
+    relative_price_pct =
+      round(100 * (exp(median_relative_price) - 1), 2)
+  )
+
+# Display keywords associated with higher relative prices
+keyword_effects %>%
+  arrange(desc(relative_price_pct)) %>%
+  head(15)
+
+# Display keywords associated with lower relative prices
+keyword_effects %>%
+  arrange(relative_price_pct) %>%
+  head(15)
+```
+### Comparing Keyword Presence and Property Prices
+
+```{r}
+# Keywords selected for further investigation
+candidate_keywords <- c("butler's", "sumptuous", "dressing")
+
+# Identify properties mentioning each keyword
+word_presence <- property_words_clean %>%
+  distinct(id, word) %>%
+  filter(word %in% candidate_keywords)
+
+# Compare adjusted prices with and without each keyword
+check_keyword <- function(target) {
+
+  matching_ids <- word_presence$id[
+    word_presence$word == target
+  ]
+
+  property_comparable %>%
+    mutate(mentioned = id %in% matching_ids) %>%
+    group_by(mentioned) %>%
+    summarise(
+      properties = n(),
+      median_relative_pct = round(
+        100 * (exp(median(relative_log_price)) - 1),
+        2
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(keyword = target)
+}
+
+keyword_comparison <- bind_rows(
+  lapply(candidate_keywords, check_keyword)
+) %>%
+  select(keyword, mentioned, properties, median_relative_pct)
+
+print(keyword_comparison, n = Inf)
+```
+### Visualisation: Keywords Associated with Higher Property Prices
+
+```{r}
+library(ggplot2)
+
+# Prepare the three keywords for visualisation
+keyword_plot <- keyword_comparison %>%
+  filter(mentioned == TRUE)
+
+# Create a horizontal bar chart
+ggplot(
+  keyword_plot,
+  aes(
+    x = reorder(keyword, median_relative_pct),
+    y = median_relative_pct
+  )
+) +
+  geom_col(fill = "steelblue", width = 0.6) +
+  geom_text(
+    aes(label = paste0("+", median_relative_pct, "%")),
+    hjust = -0.15,
+    size = 4
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    limits = c(0, 50)
+  ) +
+  labs(
+    title = "Property Description Keywords Associated with Higher Prices",
+    subtitle = "Analysis of a 10% Sample of Melbourne Property Transactions",
+    x = "Keyword",
+    y = "Median Price Relative to Suburb and Property Type (%)"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    axis.text = element_text(size = 10)
+  )
+```
+### Interpretation of Results
+
+The analysis examined a **10% random sample of the original property transaction dataset** to identify keywords associated with higher property selling prices. After data cleaning, **36,758 properties** were retained for text analysis.
+
+The three keywords associated with the highest relative property prices were **"butler's" (+43.75%)**, **"sumptuous" (+41.16%)**, and **"dressing" (+39.52%)**.
+
+The keyword **"butler's"**, appearing in 495 property descriptions, may indicate premium kitchen facilities such as a butler's pantry. **"Sumptuous"**, appearing in 323 descriptions, is commonly associated with luxurious properties and high-quality interiors. Similarly, **"dressing"**, appearing in 475 descriptions, may indicate premium features such as dedicated dressing rooms.
+
+To account for differences in property location and type, selling prices were compared against the median price within each suburb and property-type group. The results indicate that properties mentioning these keywords generally had higher median prices relative to their respective group benchmarks.
+
+However, these findings represent **statistical associations rather than causal relationships**. Other factors, including property size, location within a suburb, number of bedrooms, condition, and sale year, may influence selling prices. Additionally, the analysis excluded properties with missing or non-numerical prices and unusually low recorded prices.
+
+Overall, the findings suggest that property descriptions emphasising **luxury, premium facilities, and high-quality interior features** are associated with higher selling prices in the sampled Melbourne property market.
+
+## Question 3: Properties with the Highest Capital Gains
+
+### Data Preparation and Inspection
+
+```{r}
+# Import the columns required for capital gains analysis
+property_q3 <- read_csv(
+  "property_transaction_victoria.csv",
+  col_select = c(
+    id,
+    badge,
+    suburb,
+    full_address,
+    short_address,
+    sold_date,
+    price
+  ),
+  col_types = cols(.default = col_character()),
+  show_col_types = FALSE
+)
+
+# Check dataset dimensions
+dim(property_q3)
+
+# Examine the first 10 records
+property_q3 %>%
+  select(full_address, sold_date, price) %>%
+  head(10)
+
+# Count properties appearing more than once
+property_q3 %>%
+  filter(!is.na(full_address), full_address != "") %>%
+  count(full_address) %>%
+  filter(n > 1) %>%
+  summarise(properties_with_multiple_records = n())
+```
+### Identifying Properties with Multiple Sales
+
+```{r}
+# Keep sold properties with valid addresses and dates
+property_q3_sales <- property_q3 %>%
+  filter(
+    badge == "Sold",
+    !is.na(full_address),
+    trimws(full_address) != "",
+    !is.na(sold_date)
+  ) %>%
+  mutate(
+    address_clean = tolower(trimws(full_address)),
+    sale_date = as.Date(sold_date, format = "%Y-%m-%d")
+  ) %>%
+  filter(!is.na(sale_date)) %>%
+  distinct(id, .keep_all = TRUE)
+
+# Identify addresses with at least two distinct sale dates
+repeat_sales <- property_q3_sales %>%
+  group_by(address_clean) %>%
+  summarise(
+    records = n(),
+    different_sale_dates = n_distinct(sale_date),
+    first_sale = min(sale_date),
+    last_sale = max(sale_date),
+    .groups = "drop"
+  ) %>%
+  filter(different_sale_dates >= 2) %>%
+  mutate(
+    years_between = round(
+      as.numeric(last_sale - first_sale) / 365.25,
+      2
+    )
+  )
+
+# Display number of properties with multiple recorded sale dates
+cat("Properties with multiple sale dates:", nrow(repeat_sales), "\n")
+
+# Count properties where first and last sale are within 5 years
+cat(
+  "Properties within 5 years:",
+  sum(repeat_sales$years_between <= 5),
+  "\n"
+)
+
+# Display 10 examples
+repeat_sales %>%
+  arrange(desc(records)) %>%
+  head(10)
+```
+### Cleaning Sale Prices and Checking Ambiguous Transactions
+
+```{r}
+# Keep only transactions with exact numerical sale prices
+property_q3_priced <- property_q3_sales %>%
+  filter(
+    !is.na(price),
+    grepl("^\\$[0-9][0-9,]*(\\.[0-9]{1,2})?$", trimws(price))
+  ) %>%
+  mutate(
+    price_numeric = as.numeric(gsub("[$,]", "", price))
+  ) %>%
+  filter(price_numeric > 0)
+
+# Check how many records have usable prices
+cat(
+  "Transactions with valid numerical prices:",
+  nrow(property_q3_priced),
+  "\n"
+)
+
+# Identify addresses with multiple prices on the same sale date
+ambiguous_sales <- property_q3_priced %>%
+  group_by(address_clean, sale_date) %>%
+  summarise(
+    different_prices = n_distinct(price_numeric),
+    .groups = "drop"
+  ) %>%
+  filter(different_prices > 1)
+
+# Count potentially ambiguous addresses
+cat(
+  "Addresses with conflicting same-day prices:",
+  n_distinct(ambiguous_sales$address_clean),
+  "\n"
+)
+
+# Identify addresses with at least two distinct dates with valid prices
+priced_repeat_sales <- property_q3_priced %>%
+  group_by(address_clean) %>%
+  summarise(
+    different_sale_dates = n_distinct(sale_date),
+    .groups = "drop"
+  ) %>%
+  filter(different_sale_dates >= 2)
+
+cat(
+  "Addresses with multiple dated sales and valid prices:",
+  nrow(priced_repeat_sales),
+  "\n"
+)
+
+# Display examples of conflicting same-day prices
+head(ambiguous_sales, 10)
+```
+### Calculating Capital Gains Within Five Years
+
+```{r}
+library(lubridate)
+
+# Exclude addresses with conflicting same-day prices
+ambiguous_addresses <- ambiguous_sales %>%
+  distinct(address_clean)
+
+# Identify first and last recorded sale dates
+sale_timeline <- property_q3_sales %>%
+  anti_join(ambiguous_addresses, by = "address_clean") %>%
+  group_by(address_clean) %>%
+  summarise(
+    first_sale = min(sale_date),
+    last_sale = max(sale_date),
+    distinct_dates = n_distinct(sale_date),
+    .groups = "drop"
+  ) %>%
+  filter(
+    distinct_dates >= 2,
+    last_sale <= first_sale %m+% years(5)
+  )
+
+# Match properties to their valid numerical sale prices
+sale_endpoints <- property_q3_priced %>%
+  inner_join(sale_timeline, by = "address_clean") %>%
+  filter(sale_date == first_sale | sale_date == last_sale)
+
+# Extract prices at the first recorded sale
+first_prices <- sale_endpoints %>%
+  filter(sale_date == first_sale) %>%
+  transmute(
+    address_clean,
+    first_price = price_numeric
+  ) %>%
+  distinct()
+
+# Extract prices at the last recorded sale
+last_prices <- sale_endpoints %>%
+  filter(sale_date == last_sale) %>%
+  transmute(
+    address_clean,
+    last_price = price_numeric
+  ) %>%
+  distinct()
+
+# Calculate capital gains
+capital_gain_candidates <- sale_timeline %>%
+  inner_join(first_prices, by = "address_clean") %>%
+  inner_join(last_prices, by = "address_clean") %>%
+  mutate(
+    capital_gain = last_price - first_price,
+    duration_years = round(
+      as.numeric(last_sale - first_sale) / 365.25,
+      2
+    )
+  ) %>%
+  arrange(desc(capital_gain))
+
+# Display the number of candidate properties
+cat(
+  "Properties eligible for capital gain analysis:",
+  nrow(capital_gain_candidates),
+  "\n"
+)
+
+# Display the 10 highest capital gains
+capital_gain_candidates %>%
+  select(
+    address_clean,
+    first_sale,
+    last_sale,
+    first_price,
+    last_price,
+    capital_gain,
+    duration_years
+  ) %>%
+  head(10)
+```
+### Investigation of Suspicious Capital Gains
+
+```{r}
+# Select the addresses of the three largest calculated gains
+suspicious_gain_addresses <- capital_gain_candidates %>%
+  head(3) %>%
+  pull(address_clean)
+
+# Examine their original recorded sale prices and dates
+property_q3_sales %>%
+  filter(address_clean %in% suspicious_gain_addresses) %>%
+  arrange(address_clean, sale_date) %>%
+  select(
+    id,
+    full_address,
+    sale_date,
+    price
+  ) %>%
+  print(n = Inf)
+
+# Check exceptionally large prices across the dataset
+property_q3_priced %>%
+  filter(price_numeric >= 100000000) %>%
+  count(price_numeric, sort = TRUE) %>%
+  print(n = Inf)
+```
+### Excluding Suspicious Prices and Ranking Capital Gains
+
+```{r}
+# Identify addresses with exceptionally high recorded prices
+extreme_price_addresses <- property_q3_priced %>%
+  filter(price_numeric >= 100000000) %>%
+  distinct(address_clean)
+
+# Exclude these addresses from the capital gain results
+capital_gain_review <- capital_gain_candidates %>%
+  anti_join(
+    extreme_price_addresses,
+    by = "address_clean"
+  ) %>%
+  arrange(desc(capital_gain))
+
+# Display number of excluded addresses
+cat(
+  "Addresses excluded due to suspicious prices:",
+  nrow(extreme_price_addresses),
+  "\n"
+)
+
+# Display number of remaining candidate properties
+cat(
+  "Remaining candidate properties:",
+  nrow(capital_gain_review),
+  "\n"
+)
+
+# Display the 10 highest capital gains
+capital_gain_review %>%
+  select(
+    address_clean,
+    first_sale,
+    last_sale,
+    first_price,
+    last_price,
+    capital_gain,
+    duration_years
+  ) %>%
+  head(10) %>%
+  print(width = Inf)
+```
+### Verification of the Top Five Capital Gains
+
+```{r}
+# Identify the five highest capital-gain candidates
+top5_addresses <- capital_gain_review %>%
+  slice_head(n = 5) %>%
+  pull(address_clean)
+
+# Display all recorded sale transactions for these properties
+property_q3_sales %>%
+  filter(address_clean %in% top5_addresses) %>%
+  arrange(address_clean, sale_date) %>%
+  select(
+    id,
+    full_address,
+    sale_date,
+    price
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+### Final Results: Top Five Properties with the Highest Capital Gains
+
+```{r capital-gains-table, results='asis'}
+# Select the five highest capital gains
+top5_capital_gains <- capital_gain_review %>%
+  slice_head(n = 5) %>%
+  transmute(
+    `Property Address` = tools::toTitleCase(address_clean),
+    `First Sale` = first_sale,
+    `Last Sale` = last_sale,
+    `Capital Gain (AUD)` = paste0(
+      "$",
+      formatC(capital_gain, format = "f", digits = 0, big.mark = ",")
+    ),
+    `Duration (Years)` = sprintf("%.2f", duration_years)
+  )
+
+# Display the formatted results table
+knitr::kable(
+  top5_capital_gains,
+  format = "html",
+  caption = "Top Five Property Capital Gains Within Five Years"
+)
+```
+### Interpretation of Results
+
+The analysis examined property transaction records from **2010 to 2023** to identify the five properties with the highest recorded capital gains, restricting the analysis to properties where the period between the first and last recorded sales did not exceed five years.
+
+Capital gain was calculated as the difference between the last recorded selling price and the first recorded selling price. During data preprocessing, duplicate transaction records, properties with missing or non-numerical sale prices, and addresses with conflicting same-day prices were investigated. **29 addresses with conflicting same-day prices** and **3 properties with exceptionally suspicious sale prices exceeding $100 million** were excluded to improve the reliability of the analysis. Following these exclusions, **13,570 candidate properties** remained.
+
+The property with the highest recorded capital gain was **9 Whernside Avenue, Toorak**, which increased from **$11,000,000 on 8 November 2016 to $22,000,000 on 13 March 2021**, representing a capital gain of **$11,000,000 over approximately 4.34 years**.
+
+The second-highest capital gain was recorded at **33 Grandview Grove, Prahran**, with an increase of **$6,680,000 over 4.08 years**. This was followed by **4 Woorigoleen Road, Toorak**, which experienced a gain of **$5,425,000 over 1.48 years**.
+
+The remaining two properties were **6–8 Glenisla Drive, Mount Martha**, with a capital gain of **$5,090,000 over 2.34 years**, and **8 Jamieson Road, Wonga Park**, with a gain of **$5,000,000 over 4.17 years**.
+
+An important observation is that **two of the five properties were located in Toorak**, suggesting that high-value residential properties in this suburb contributed significantly to the highest absolute capital gains identified in the dataset.
+
+However, several limitations must be considered. The calculated capital gains represent differences between recorded selling prices and do not account for **renovation expenses, stamp duty, transaction costs, taxation, or inflation**. Additionally, the analysis relies on matching properties using their recorded addresses, and inconsistencies in address formatting or incomplete transaction histories may affect the results.
+
+Overall, the findings demonstrate that certain properties experienced substantial increases in recorded selling prices within relatively short periods. However, these results reflect **gross capital gains rather than net investment profits**, and the findings should be interpreted within the limitations of the available dataset.
+
+## Question 4: Predicting House Prices for November 2026
+
+### Data Inspection
+
+```{r}
+# Inspect variables relevant to house price prediction
+property_q4_preview <- read_csv(
+  "property_transaction_victoria.csv",
+  col_select = c(
+    id,
+    suburb,
+    property_type,
+    sold_date,
+    price,
+    bedrooms,
+    bathrooms,
+    description
+  ),
+  col_types = cols(.default = col_character()),
+  n_max = 15,
+  show_col_types = FALSE
+)
+
+# Examine property characteristics
+property_q4_preview %>%
+  select(
+    suburb,
+    property_type,
+    bedrooms,
+    bathrooms,
+    price,
+    sold_date
+  ) %>%
+  print(n = 15, width = Inf)
+
+# Examine examples of property descriptions
+property_q4_preview %>%
+  mutate(description = substr(description, 1, 180)) %>%
+  select(description) %>%
+  head(5)
+```
+### Extracting House Sales from the Six Target Suburbs
+
+```{r}
+# Define the six suburbs
+target_suburbs <- c(
+  "Mulgrave",
+  "Vermont South",
+  "Doncaster East",
+  "Rowville",
+  "Glen Waverley",
+  "Wheelers Hill"
+)
+
+# Read the dataset in chunks to reduce memory usage
+property_q4 <- read_csv_chunked(
+  "property_transaction_victoria.csv",
+  callback = DataFrameCallback$new(function(x, pos) {
+    x %>%
+      filter(
+        suburb %in% target_suburbs,
+        property_type == "house",
+        badge == "Sold"
+      )
+  }),
+  chunk_size = 10000,
+  col_types = cols_only(
+    id = col_character(),
+    badge = col_character(),
+    suburb = col_character(),
+    property_type = col_character(),
+    sold_date = col_character(),
+    price = col_character(),
+    bedrooms = col_character(),
+    bathrooms = col_character(),
+    description = col_character()
+  ),
+  show_col_types = FALSE
+)
+
+# Check number of records
+cat("Total house sale records:", nrow(property_q4), "\n")
+
+# Count house sales in each suburb
+property_q4 %>%
+  count(suburb, sort = TRUE)
+
+# Count houses with exactly 4 bedrooms and 2 bathrooms
+property_q4 %>%
+  filter(
+    bedrooms == "4",
+    bathrooms == "2"
+  ) %>%
+  count(suburb, sort = TRUE)
+```
+### Cleaning House Prices and Property Characteristics
+
+```{r}
+# Remove repeated transaction IDs
+property_q4_unique <- property_q4 %>%
+  distinct(id, .keep_all = TRUE)
+
+# Convert dates and property characteristics
+property_q4_clean <- property_q4_unique %>%
+  mutate(
+    sale_date = as.Date(sold_date, format = "%Y-%m-%d"),
+    bedrooms_num = suppressWarnings(as.integer(bedrooms)),
+    bathrooms_num = suppressWarnings(as.integer(bathrooms))
+  ) %>%
+  filter(
+    !is.na(sale_date),
+    sale_date >= as.Date("2010-01-01"),
+    sale_date <= as.Date("2023-12-31"),
+    !is.na(price),
+    grepl("^\\$[0-9][0-9,]*(\\.[0-9]{1,2})?$", trimws(price))
+  ) %>%
+  mutate(
+    price_numeric = as.numeric(gsub("[$,]", "", price)),
+    sale_year = as.integer(format(sale_date, "%Y"))
+  ) %>%
+  filter(
+    price_numeric > 0,
+    !is.na(bedrooms_num),
+    !is.na(bathrooms_num)
+  )
+
+# Check how many records remain
+cat("Original house records:", nrow(property_q4), "\n")
+
+cat("Duplicate IDs removed:",
+    nrow(property_q4) - nrow(property_q4_unique), "\n")
+
+cat("Usable house records:", nrow(property_q4_clean), "\n")
+
+# Number of usable sales by suburb
+property_q4_clean %>%
+  count(suburb, sort = TRUE)
+
+# Examine property price distribution
+summary(property_q4_clean$price_numeric)
+
+# Count transactions by sale year
+property_q4_clean %>%
+  count(sale_year) %>%
+  print(n = Inf)
+```
+### Investigating Renovation and Nearby Amenities
+
+```{r}
+# Examine descriptions for renovation and amenity keywords
+property_q4_features <- property_q4_clean %>%
+  mutate(
+    description_lower = tolower(coalesce(description, "")),
+
+    mention_renovated = grepl(
+      "\\brenovated\\b|\\brecently refurbished\\b|\\bfully updated\\b",
+      description_lower
+    ),
+
+    mention_shopping = grepl(
+      "\\bshopping centres?\\b|\\bshopping centers?\\b|\\blocal shops\\b",
+      description_lower
+    ),
+
+    mention_primary_school = grepl(
+      "\\bprimary schools?\\b",
+      description_lower
+    )
+  )
+
+# Examine relevant features for 4-bedroom, 2-bathroom houses
+property_q4_features %>%
+  filter(
+    bedrooms_num == 4,
+    bathrooms_num == 2
+  ) %>%
+  group_by(suburb) %>%
+  summarise(
+    total_houses = n(),
+    renovation_mentions = sum(mention_renovated),
+    shopping_mentions = sum(mention_shopping),
+    primary_school_mentions = sum(mention_primary_school),
+    all_three_mentions = sum(
+      mention_renovated &
+      mention_shopping &
+      mention_primary_school
+    ),
+    .groups = "drop"
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+### Investigation of Unusual House Prices
+
+```{r}
+# Count potentially unusual property prices
+property_q4_features %>%
+  summarise(
+    total_properties = n(),
+    prices_below_100000 = sum(price_numeric < 100000),
+    prices_above_5000000 = sum(price_numeric > 5000000),
+    median_price = median(price_numeric)
+  )
+
+# Examine the eight lowest-priced houses
+property_q4_features %>%
+  arrange(price_numeric) %>%
+  select(
+    id,
+    suburb,
+    sale_date,
+    price_numeric,
+    bedrooms_num,
+    bathrooms_num
+  ) %>%
+  head(8) %>%
+  print(width = Inf)
+
+# Examine the eight highest-priced houses
+property_q4_features %>%
+  arrange(desc(price_numeric)) %>%
+  select(
+    id,
+    suburb,
+    sale_date,
+    price_numeric,
+    bedrooms_num,
+    bathrooms_num
+  ) %>%
+  head(8) %>%
+  print(width = Inf)
+```
+### Preparing the House Price Prediction Dataset
+
+```{r}
+# Remove the suspiciously low recorded sale price
+property_q4_model <- property_q4_features %>%
+  filter(price_numeric >= 100000) %>%
+  mutate(
+    # Log transformation reduces the influence of extreme prices
+    log_price = log(price_numeric),
+
+    # Represent the sale date as elapsed years since 2010
+    time_years = as.numeric(
+      sale_date - as.Date("2010-01-01")
+    ) / 365.25
+  )
+
+# Check number of records
+cat("Properties retained:", nrow(property_q4_model), "\n")
+
+# Verify the six suburbs remain represented
+property_q4_model %>%
+  count(suburb, sort = TRUE)
+
+# Check the distribution of bedrooms and bathrooms
+property_q4_model %>%
+  summarise(
+    minimum_bedrooms = min(bedrooms_num),
+    maximum_bedrooms = max(bedrooms_num),
+    minimum_bathrooms = min(bathrooms_num),
+    maximum_bathrooms = max(bathrooms_num)
+  )
+
+# Verify the time range
+range(property_q4_model$sale_date)
+```
+### Final Data Validation Before Price Prediction
+
+```{r}
+# Check the distribution of bedroom counts
+property_q4_model %>%
+  count(bedrooms_num, sort = FALSE) %>%
+  print(n = Inf)
+
+# Investigate houses recorded with zero bedrooms
+property_q4_model %>%
+  filter(bedrooms_num == 0) %>%
+  select(
+    id,
+    suburb,
+    sale_date,
+    price_numeric,
+    bedrooms_num,
+    bathrooms_num
+  ) %>%
+  head(10) %>%
+  print(width = Inf)
+
+# Examine historical transaction counts and median prices
+yearly_price_summary <- property_q4_model %>%
+  group_by(sale_year) %>%
+  summarise(
+    transactions = n(),
+    median_price = median(price_numeric),
+    first_sale = min(sale_date),
+    last_sale = max(sale_date),
+    .groups = "drop"
+  )
+
+print(yearly_price_summary, n = Inf, width = Inf)
+```
+### Preparing Training and Validation Data
+
+```{r}
+# Exclude the property recorded with zero bedrooms
+property_q4_final <- property_q4_model %>%
+  filter(bedrooms_num >= 1)
+
+# Create a training dataset using sales from 2010 to 2021
+train_data <- property_q4_final %>%
+  filter(sale_year <= 2021)
+
+# Reserve 2022 transactions for model validation
+validation_data <- property_q4_final %>%
+  filter(sale_year == 2022)
+
+# Display dataset sizes
+cat("Total properties:", nrow(property_q4_final), "\n")
+cat("Training properties:", nrow(train_data), "\n")
+cat("Validation properties:", nrow(validation_data), "\n")
+cat("2023 properties reserved for final model:", 
+    sum(property_q4_final$sale_year == 2023), "\n")
+
+# Verify all six suburbs are represented in both datasets
+train_data %>%
+  count(suburb, name = "training_records") %>%
+  full_join(
+    validation_data %>%
+      count(suburb, name = "validation_records"),
+    by = "suburb"
+  ) %>%
+  arrange(suburb)
+```
+### Multiple Linear Regression Model
+
+```{r}
+# Fit a regression model using historical training data
+price_model <- lm(
+  log_price ~ suburb +
+    bedrooms_num +
+    bathrooms_num +
+    time_years +
+    mention_renovated +
+    mention_shopping +
+    mention_primary_school,
+  data = train_data
+)
+
+# Display model summary
+summary(price_model)
+
+# Predict 2022 property prices
+validation_predictions <- exp(
+  predict(price_model, newdata = validation_data)
+)
+
+# Compare predicted prices with actual sale prices
+actual_prices <- validation_data$price_numeric
+
+# Calculate prediction errors
+mae <- mean(abs(actual_prices - validation_predictions))
+
+rmse <- sqrt(
+  mean((actual_prices - validation_predictions)^2)
+)
+
+mape <- mean(
+  abs((actual_prices - validation_predictions) / actual_prices)
+) * 100
+
+# Display model performance
+cat("Validation records:", length(actual_prices), "\n")
+cat("Mean Absolute Error (MAE): $", round(mae, 2), "\n")
+cat("Root Mean Squared Error (RMSE): $", round(rmse, 2), "\n")
+cat("Mean Absolute Percentage Error (MAPE):", round(mape, 2), "%\n")
+```
+### Model Validation by Suburb
+
+```{r}
+# Compare actual and predicted prices for 2022 transactions
+validation_results <- validation_data %>%
+  mutate(
+    predicted_price = validation_predictions,
+
+    absolute_error = abs(price_numeric - predicted_price),
+
+    percentage_error =
+      100 * absolute_error / price_numeric,
+
+    prediction_bias = predicted_price - price_numeric
+  )
+
+# Calculate evaluation metrics for each suburb
+suburb_performance <- validation_results %>%
+  group_by(suburb) %>%
+  summarise(
+    validation_properties = n(),
+
+    actual_median = round(median(price_numeric)),
+
+    predicted_median = round(median(predicted_price)),
+
+    MAE = round(mean(absolute_error)),
+
+    MAPE = round(mean(percentage_error), 2),
+
+    mean_bias = round(mean(prediction_bias)),
+
+    .groups = "drop"
+  ) %>%
+  arrange(suburb)
+
+# Display all results
+print(suburb_performance, n = Inf, width = Inf)
+```
+### Final House Price Predictions for November 2026
+
+```{r q4-final-predictions, results='asis'}
+# Train the final model using all available historical records
+final_price_model <- lm(
+  log_price ~ suburb +
+    bedrooms_num +
+    bathrooms_num +
+    time_years +
+    mention_renovated +
+    mention_shopping +
+    mention_primary_school,
+  data = property_q4_final
+)
+
+# Use the middle of November 2026 as the prediction date
+prediction_date <- as.Date("2026-11-15")
+
+# Create six hypothetical houses matching Chris's requirements
+november_homes <- tibble(
+  suburb = target_suburbs,
+  bedrooms_num = 4,
+  bathrooms_num = 2,
+
+  time_years = as.numeric(
+    prediction_date - as.Date("2010-01-01")
+  ) / 365.25,
+
+  mention_renovated = TRUE,
+  mention_shopping = TRUE,
+  mention_primary_school = TRUE
+)
+
+# Predict house prices in November 2026
+nov_2026_predictions <- november_homes %>%
+  mutate(
+    predicted_log_price = as.numeric(
+      predict(final_price_model, newdata = november_homes)
+    ),
+
+    predicted_price = exp(predicted_log_price)
+  ) %>%
+  select(suburb, predicted_price) %>%
+  arrange(desc(predicted_price))
+
+# Create a formatted table
+final_prediction_table <- nov_2026_predictions %>%
+  transmute(
+    Suburb = suburb,
+
+    `Predicted House Price (AUD)` = paste0(
+      "$",
+      formatC(
+        round(predicted_price, -3),
+        format = "f",
+        digits = 0,
+        big.mark = ","
+      )
+    )
+  )
+
+# Display the final prediction table
+knitr::kable(
+  final_prediction_table,
+  format = "html",
+  caption = paste(
+    "Predicted November 2026 Prices for Renovated",
+    "Four-Bedroom, Two-Bathroom Houses Near Shopping",
+    "Facilities and Primary Schools"
+  )
+)
+```
+### Interpretation of Results
+
+A multiple linear regression model was developed to estimate the selling
+prices of houses meeting Chris's requirements across six Melbourne suburbs
+for November 2026. The model was trained using historical property
+transactions from January 2010 to April 2023, without incorporating
+external data or actual property prices from 2026.
+
+The analysis began with 7,451 house sale records from Mulgrave,
+Vermont South, Doncaster East, Rowville, Glen Waverley, and Wheelers Hill.
+After removing records with missing or invalid information and excluding
+two suspicious observations, 7,007 properties were retained for modelling.
+
+The model incorporated suburb, number of bedrooms, number of bathrooms,
+transaction date, and text-based indicators extracted from property
+descriptions. These indicators represented mentions of renovations,
+shopping facilities, and primary schools.
+
+**Model Performance**
+
+A time-based validation approach was used, with transactions from
+2010–2021 forming the training dataset and sales from 2022 forming
+the validation dataset.
+
+The regression model achieved an R-squared value of 0.6758 on the
+training data, indicating that approximately 67.58% of the variation
+in logarithmic house prices was explained by the selected predictors.
+
+When evaluated against 684 house sales from 2022, the model achieved:
+
+- Mean Absolute Error (MAE): $233,912
+- Root Mean Squared Error (RMSE): $348,332
+- Mean Absolute Percentage Error (MAPE): 16.10%
+
+These results indicate that the model captured meaningful relationships
+between property characteristics and selling prices, although
+substantial prediction errors remained.
+
+**November 2026 Price Predictions**
+
+The final model was fitted using all 7,007 cleaned historical observations.
+Predictions were generated for 15 November 2026, representing the
+requested month, for hypothetical houses with four bedrooms, two
+bathrooms, and property descriptions mentioning renovations, shopping
+facilities, and primary schools.
+
+Glen Waverley had the highest predicted house price at $2,281,000,
+followed by Doncaster East at $2,039,000 and Wheelers Hill at $1,901,000.
+
+Vermont South had an estimated price of $1,844,000, while Mulgrave
+and Rowville had lower predicted prices of $1,513,000 and $1,404,000,
+respectively.
+
+The difference between the highest and lowest predicted prices was
+$877,000, demonstrating the importance of suburb location in the
+estimated property values.
+
+**Limitations**
+
+The predictions are subject to several limitations.
+
+First, the provided dataset contains transactions only up to
+13 April 2023. Predicting November 2026 therefore requires
+extrapolating the historical price trend beyond the available data.
+Changes in interest rates, housing demand, economic conditions, or
+local market trends after April 2023 are not captured by the model.
+
+Second, renovation status and proximity to shopping centres and
+primary schools were estimated using keywords in property
+advertisements. These indicators do not confirm whether a house
+has actually been renovated or measure its physical distance
+from nearby facilities.
+
+Third, the regression model does not account for several potentially
+important price determinants, including land size, building condition,
+exact street location, and property-specific features.
+
+Finally, the model's validation accuracy was measured using 2022
+transactions. Its performance when forecasting several years beyond
+the available data may be less reliable.
+
+**Conclusion**
+
+Based on the model's November 2026 estimates, Rowville offers the
+lowest predicted purchase price of $1,404,000 for a house with
+Chris's specified characteristics, followed by Mulgrave at $1,513,000.
+
+Glen Waverley has the highest estimated purchase price of $2,281,000.
+
+If affordability is Chris's main consideration, Rowville and Mulgrave
+appear to be the most economical options among the six suburbs.
+However, actual property suitability and proximity to shopping
+centres and primary schools would require separate verification.
+
+These values should therefore be interpreted as model-based estimates
+rather than guaranteed November 2026 selling prices.
+
+# Task C: Predictive Data Analysis Using R
+
+## Question 1: Classification Model Development
+
+### Step 1: Importing and Inspecting the Datasets
+
+```{r}
+# Load training datasets
+train_ind <- readr::read_csv(
+  "Task_C_Datasets/forum_ind_train.csv",
+  show_col_types = FALSE
+)
+
+train_dep <- readr::read_csv(
+  "Task_C_Datasets/forum_dep_train.csv",
+  show_col_types = FALSE
+)
+
+# Load validation datasets
+validation_ind <- readr::read_csv(
+  "Task_C_Datasets/forum_ind_validation.csv",
+  show_col_types = FALSE
+)
+
+validation_dep <- readr::read_csv(
+  "Task_C_Datasets/forum_dep_validation.csv",
+  show_col_types = FALSE
+)
+
+# Check dataset dimensions
+cat("Training Independent:", dim(train_ind), "\n")
+cat("Training Dependent:", dim(train_dep), "\n")
+cat("Validation Independent:", dim(validation_ind), "\n")
+cat("Validation Dependent:", dim(validation_dep), "\n")
+
+# Examine column names
+cat("\nFirst 12 feature columns:\n")
+print(head(names(train_ind), 12))
+
+cat("\nLast 5 feature columns:\n")
+print(tail(names(train_ind), 5))
+
+# Examine the dependent variables
+cat("\nTraining labels:\n")
+print(head(train_dep))
+
+cat("\nValidation labels:\n")
+print(head(validation_dep))
+
+# Count observations in each class
+cat("\nTraining label distribution:\n")
+print(table(train_dep$label, useNA = "ifany"))
+
+cat("\nValidation label distribution:\n")
+print(table(validation_dep$label, useNA = "ifany"))
+
+# Check whether row counts match
+cat("\nTraining row counts match:",
+    nrow(train_ind) == nrow(train_dep), "\n")
+
+cat("Validation row counts match:",
+    nrow(validation_ind) == nrow(validation_dep), "\n")
+```
+### Step 2: Data Quality and ID Verification
+
+```{r task-c-data-quality}
+# Check missing and duplicated IDs
+id_summary <- data.frame(
+  Dataset = c(
+    "Training Features",
+    "Training Labels",
+    "Validation Features",
+    "Validation Labels"
+  ),
+
+  Missing_IDs = c(
+    sum(is.na(train_ind$Unique_ID)),
+    sum(is.na(train_dep$Unique_ID)),
+    sum(is.na(validation_ind$Unique_ID)),
+    sum(is.na(validation_dep$Unique_ID))
+  ),
+
+  Duplicate_IDs = c(
+    sum(duplicated(train_ind$Unique_ID)),
+    sum(duplicated(train_dep$Unique_ID)),
+    sum(duplicated(validation_ind$Unique_ID)),
+    sum(duplicated(validation_dep$Unique_ID))
+  )
+)
+
+print(id_summary)
+
+# Check whether IDs match row by row
+cat(
+  "\nTraining IDs aligned:",
+  identical(train_ind$Unique_ID, train_dep$Unique_ID),
+  "\n"
+)
+
+cat(
+  "Validation IDs aligned:",
+  identical(validation_ind$Unique_ID, validation_dep$Unique_ID),
+  "\n"
+)
+
+# Check whether training and validation features match
+cat(
+  "Feature columns match:",
+  identical(names(train_ind), names(validation_ind)),
+  "\n"
+)
+
+# Identify records with missing training labels
+cat("\nRecords with missing training labels:\n")
+
+print(
+  train_dep %>%
+    filter(is.na(label))
+)
+
+# Calculate missing values for every feature
+feature_missing <- data.frame(
+  Feature = names(train_ind)[-1],
+
+  Training_Missing = sapply(
+    train_ind[-1],
+    function(x) sum(is.na(x))
+  ),
+
+  Validation_Missing = sapply(
+    validation_ind[-1],
+    function(x) sum(is.na(x))
+  ),
+  row.names = NULL
+)
+
+# Display features containing missing values
+cat("\nFeatures with missing values:\n")
+
+feature_missing %>%
+  filter(
+    Training_Missing > 0 |
+    Validation_Missing > 0
+  ) %>%
+  arrange(desc(Training_Missing + Validation_Missing)) %>%
+  head(15) %>%
+  print()
+
+# Examine categorical predictors
+cat("\nFaculty distribution:\n")
+print(table(train_ind$unit_faculty, useNA = "ifany"))
+
+cat("\nDemographic sex distribution:\n")
+print(table(train_ind$demographic_sex, useNA = "ifany"))
+```
+### Step 3: Combining Features and Labels
+
+```{r task-c-combine-data}
+# Combine training features and labels using Unique_ID
+train_combined <- train_ind %>%
+  filter(!is.na(Unique_ID)) %>%
+  inner_join(
+    train_dep %>%
+      filter(!is.na(Unique_ID), !is.na(label)),
+    by = "Unique_ID"
+  )
+
+# Combine validation features and labels
+validation_combined <- validation_ind %>%
+  filter(!is.na(Unique_ID)) %>%
+  inner_join(
+    validation_dep %>%
+      filter(!is.na(Unique_ID), !is.na(label)),
+    by = "Unique_ID"
+  )
+
+# Display dataset sizes
+cat("Training records:", nrow(train_combined), "\n")
+cat("Validation records:", nrow(validation_combined), "\n")
+
+# Verify that IDs are unique
+cat(
+  "Duplicate training IDs:",
+  sum(duplicated(train_combined$Unique_ID)),
+  "\n"
+)
+
+cat(
+  "Duplicate validation IDs:",
+  sum(duplicated(validation_combined$Unique_ID)),
+  "\n"
+)
+
+# Check training records with missing predictor values
+train_missing_rows <- train_combined %>%
+  mutate(
+    missing_features = rowSums(
+      is.na(across(-c(Unique_ID, label)))
+    )
+  ) %>%
+  filter(missing_features > 0) %>%
+  select(Unique_ID, label, missing_features) %>%
+  arrange(desc(missing_features))
+
+cat("\nTraining records with missing predictors:\n")
+
+print(train_missing_rows, n = Inf)
+
+# Check validation records with missing predictors
+validation_missing_rows <- validation_combined %>%
+  mutate(
+    missing_features = rowSums(
+      is.na(across(-c(Unique_ID, label)))
+    )
+  ) %>%
+  filter(missing_features > 0) %>%
+  select(Unique_ID, label, missing_features) %>%
+  arrange(desc(missing_features))
+
+cat("\nValidation records with missing predictors:\n")
+
+print(validation_missing_rows, n = Inf)
+
+# Check class distribution after combining
+cat("\nCleaned training label distribution:\n")
+print(table(train_combined$label))
+
+cat("\nValidation label distribution:\n")
+print(table(validation_combined$label))
+```
+### Step 4: Handling Missing Values and Preparing Model Data
+
+```{r task-c-preprocessing}
+# Remove the training record with all 95 predictors missing
+train_ready <- train_combined %>%
+  filter(Unique_ID != 60) %>%
+  mutate(
+    demographic_sex = tidyr::replace_na(
+      demographic_sex, "Unknown"
+    ),
+    unit_faculty = tidyr::replace_na(
+      unit_faculty, "Unknown"
+    ),
+    label = factor(
+      label,
+      levels = c("Content-irrelevant", "Content-relevant")
+    )
+  )
+
+# Retain all validation records and handle missing categories
+validation_ready <- validation_combined %>%
+  mutate(
+    demographic_sex = tidyr::replace_na(
+      demographic_sex, "Unknown"
+    ),
+    unit_faculty = tidyr::replace_na(
+      unit_faculty, "Unknown"
+    ),
+    label = factor(
+      label,
+      levels = c("Content-irrelevant", "Content-relevant")
+    )
+  )
+
+# Check final dataset sizes
+cat("Training records:", nrow(train_ready), "\n")
+cat("Validation records:", nrow(validation_ready), "\n")
+
+# Check remaining missing values
+cat(
+  "Missing training values:",
+  sum(is.na(train_ready)),
+  "\n"
+)
+
+cat(
+  "Missing validation values:",
+  sum(is.na(validation_ready)),
+  "\n"
+)
+
+# Check class distribution
+cat("\nTraining class distribution:\n")
+print(table(train_ready$label))
+
+cat("\nValidation class distribution:\n")
+print(table(validation_ready$label))
+
+# Check categorical values
+cat("\nTraining demographic categories:\n")
+print(table(train_ready$demographic_sex))
+
+cat("\nValidation demographic categories:\n")
+print(table(validation_ready$demographic_sex))
+
+# Check whether LIWC predictors are numeric
+numeric_features <- setdiff(
+  names(train_ready),
+  c("Unique_ID", "label", "unit_faculty", "demographic_sex")
+)
+
+cat(
+  "\nNumber of numeric predictor columns:",
+  sum(sapply(train_ready[numeric_features], is.numeric)),
+  "\n"
+)
+
+cat(
+  "Number of non-numeric LIWC predictors:",
+  sum(!sapply(train_ready[numeric_features], is.numeric)),
+  "\n"
+)
+```
+### Step 5: Baseline Logistic Regression Model
+
+```{r task-c-logistic-regression}
+# Build a baseline logistic regression model
+logistic_model <- glm(
+  label ~ WC + Analytic + Clout + Authentic +
+    Tone + WPS + Sixltr + Dic,
+  data = train_ready,
+  family = binomial(link = "logit")
+)
+
+# Generate probabilities for the validation dataset
+logistic_probabilities <- predict(
+  logistic_model,
+  newdata = validation_ready,
+  type = "response"
+)
+
+# Convert probabilities into class predictions
+logistic_predictions <- ifelse(
+  logistic_probabilities >= 0.5,
+  "Content-relevant",
+  "Content-irrelevant"
+)
+
+# Create confusion matrix
+confusion_matrix <- table(
+  Actual = validation_ready$label,
+  Predicted = factor(
+    logistic_predictions,
+    levels = levels(validation_ready$label)
+  )
+)
+
+cat("Logistic Regression Confusion Matrix:\n")
+print(confusion_matrix)
+
+# Calculate classification results
+TP <- sum(
+  logistic_predictions == "Content-relevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+TN <- sum(
+  logistic_predictions == "Content-irrelevant" &
+    validation_ready$label == "Content-irrelevant"
+)
+
+FP <- sum(
+  logistic_predictions == "Content-relevant" &
+    validation_ready$label == "Content-irrelevant"
+)
+
+FN <- sum(
+  logistic_predictions == "Content-irrelevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+# Precision, recall, F1 score, and accuracy
+precision <- if (TP + FP > 0) TP / (TP + FP) else 0
+
+recall <- if (TP + FN > 0) TP / (TP + FN) else 0
+
+f1_score <- if (precision + recall > 0) {
+  2 * precision * recall / (precision + recall)
+} else {
+  0
+}
+
+accuracy <- (TP + TN) / (TP + TN + FP + FN)
+
+# Majority-class benchmark: always predict Content-relevant
+majority_f1 <- 2 * 385 / (2 * 385 + 170)
+
+# Display results
+cat("\nLogistic Regression Performance:\n")
+cat("Accuracy:", round(accuracy, 4), "\n")
+cat("Precision:", round(precision, 4), "\n")
+cat("Recall:", round(recall, 4), "\n")
+cat("F1 Score:", round(f1_score, 4), "\n")
+
+cat("\nMajority-Class Baseline F1:",
+    round(majority_f1, 4), "\n")
+```
+### Step 6: LASSO Logistic Regression Using All Predictors
+
+```{r task-c-lasso}
+library(glmnet)
+
+# Prepare feature datasets without IDs and labels
+train_features <- train_ready %>%
+  select(-Unique_ID, -label)
+
+validation_features <- validation_ready %>%
+  select(-Unique_ID, -label)
+
+# Set consistent categorical levels
+categorical_columns <- c("unit_faculty", "demographic_sex")
+
+for (column in categorical_columns) {
+
+  train_features[[column]] <- factor(
+    train_features[[column]]
+  )
+
+  validation_features[[column]] <- factor(
+    validation_features[[column]],
+    levels = levels(train_features[[column]])
+  )
+}
+
+# Convert numerical and categorical predictors into model matrices
+x_train <- model.matrix(
+  ~ . - 1,
+  data = train_features
+)
+
+x_validation <- model.matrix(
+  ~ . - 1,
+  data = validation_features
+)
+
+# Confirm feature matrices have identical columns
+stopifnot(
+  identical(colnames(x_train), colnames(x_validation))
+)
+
+# Encode Content-relevant as the positive class
+y_train <- as.integer(
+  train_ready$label == "Content-relevant"
+)
+
+# Perform 5-fold cross-validation to select LASSO regularization
+set.seed(5145)
+
+lasso_model <- cv.glmnet(
+  x = x_train,
+  y = y_train,
+  family = "binomial",
+  alpha = 1,
+  nfolds = 5,
+  type.measure = "deviance"
+)
+
+# Predict validation probabilities
+lasso_probabilities <- as.numeric(
+  predict(
+    lasso_model,
+    newx = x_validation,
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+# Convert probabilities to predicted labels
+lasso_predictions <- ifelse(
+  lasso_probabilities >= 0.5,
+  "Content-relevant",
+  "Content-irrelevant"
+)
+
+# Create confusion matrix
+cat("LASSO Confusion Matrix:\n")
+
+print(
+  table(
+    Actual = validation_ready$label,
+    Predicted = factor(
+      lasso_predictions,
+      levels = levels(validation_ready$label)
+    )
+  )
+)
+
+# Calculate classification metrics
+lasso_TP <- sum(
+  lasso_predictions == "Content-relevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+lasso_FP <- sum(
+  lasso_predictions == "Content-relevant" &
+    validation_ready$label == "Content-irrelevant"
+)
+
+lasso_FN <- sum(
+  lasso_predictions == "Content-irrelevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+lasso_precision <- lasso_TP / (lasso_TP + lasso_FP)
+
+lasso_recall <- lasso_TP / (lasso_TP + lasso_FN)
+
+lasso_f1 <- 2 * lasso_precision * lasso_recall /
+  (lasso_precision + lasso_recall)
+
+# Display LASSO results
+cat("\nLASSO Performance:\n")
+
+cat("Precision:", round(lasso_precision, 4), "\n")
+cat("Recall:", round(lasso_recall, 4), "\n")
+cat("F1 Score:", round(lasso_f1, 4), "\n")
+
+# Compare against previous models
+model_comparison <- data.frame(
+  Model = c(
+    "Majority-Class Baseline",
+    "Logistic Regression (8 Features)",
+    "LASSO Logistic Regression"
+  ),
+
+  F1_Score = c(
+    majority_f1,
+    f1_score,
+    lasso_f1
+  )
+)
+
+model_comparison$F1_Score <- round(
+  model_comparison$F1_Score, 4
+)
+
+cat("\nModel Comparison:\n")
+print(model_comparison)
+```
+### Step 7: Random Forest Classification Model
+
+```{r task-c-random-forest}
+library(randomForest)
+
+# Prepare training and validation features
+rf_train_x <- train_ready %>%
+  select(-Unique_ID, -label)
+
+rf_validation_x <- validation_ready %>%
+  select(-Unique_ID, -label)
+
+# Ensure categorical predictors have consistent factor levels
+for (column in c("unit_faculty", "demographic_sex")) {
+
+  rf_train_x[[column]] <- factor(
+    rf_train_x[[column]]
+  )
+
+  rf_validation_x[[column]] <- factor(
+    rf_validation_x[[column]],
+    levels = levels(rf_train_x[[column]])
+  )
+}
+
+# Train a Random Forest with 500 trees
+set.seed(5145)
+
+rf_model <- randomForest(
+  x = rf_train_x,
+  y = train_ready$label,
+  ntree = 500,
+  mtry = floor(sqrt(ncol(rf_train_x))),
+  importance = TRUE
+)
+
+# Display model summary
+print(rf_model)
+
+# Predict validation labels
+rf_predictions <- predict(
+  rf_model,
+  newdata = rf_validation_x,
+  type = "class"
+)
+
+# Create confusion matrix
+cat("\nRandom Forest Confusion Matrix:\n")
+
+print(
+  table(
+    Actual = validation_ready$label,
+    Predicted = rf_predictions
+  )
+)
+
+# Calculate classification metrics
+rf_TP <- sum(
+  rf_predictions == "Content-relevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+rf_TN <- sum(
+  rf_predictions == "Content-irrelevant" &
+    validation_ready$label == "Content-irrelevant"
+)
+
+rf_FP <- sum(
+  rf_predictions == "Content-relevant" &
+    validation_ready$label == "Content-irrelevant"
+)
+
+rf_FN <- sum(
+  rf_predictions == "Content-irrelevant" &
+    validation_ready$label == "Content-relevant"
+)
+
+rf_precision <- if (rf_TP + rf_FP > 0) {
+  rf_TP / (rf_TP + rf_FP)
+} else {
+  0
+}
+
+rf_recall <- if (rf_TP + rf_FN > 0) {
+  rf_TP / (rf_TP + rf_FN)
+} else {
+  0
+}
+
+rf_f1 <- if (rf_precision + rf_recall > 0) {
+  2 * rf_precision * rf_recall /
+    (rf_precision + rf_recall)
+} else {
+  0
+}
+
+rf_accuracy <- (
+  rf_TP + rf_TN
+) / (
+  rf_TP + rf_TN + rf_FP + rf_FN
+)
+
+# Display performance
+cat("\nRandom Forest Performance:\n")
+
+cat("Accuracy:", round(rf_accuracy, 4), "\n")
+cat("Precision:", round(rf_precision, 4), "\n")
+cat("Recall:", round(rf_recall, 4), "\n")
+cat("F1 Score:", round(rf_f1, 4), "\n")
+
+# Compare the models
+model_comparison <- data.frame(
+  Model = c(
+    "Majority-Class Baseline",
+    "Logistic Regression",
+    "LASSO Logistic Regression",
+    "Random Forest"
+  ),
+
+  F1_Score = round(
+    c(
+      majority_f1,
+      f1_score,
+      lasso_f1,
+      rf_f1
+    ),
+    4
+  )
+)
+
+cat("\nUpdated Model Comparison:\n")
+
+print(
+  model_comparison %>%
+    arrange(desc(F1_Score))
+)
+```
+### Interpretation of Results
+
+The objective of this analysis was to develop and compare multiple
+classification models for predicting whether university discussion
+forum posts were content-relevant or content-irrelevant.
+
+The original training dataset contained 2,590 observations and
+95 predictors. Following data quality checks, two records with
+missing labels and one record with entirely missing predictors
+were excluded. The resulting training dataset contained 2,587
+observations, while the validation dataset contained 555 observations.
+
+Missing categorical values were replaced with an "Unknown"
+category to retain observations containing otherwise valid
+predictor information.
+
+**Model Development and Comparison**
+
+Three classification approaches were investigated: standard
+logistic regression, LASSO logistic regression, and Random Forest.
+A majority-class classifier was also considered as a benchmark.
+
+The initial logistic regression model used eight linguistic
+predictors and achieved a validation F1 score of 0.8640,
+outperforming the majority-class baseline of 0.8191.
+
+LASSO logistic regression was subsequently developed using
+all available predictors. Five-fold cross-validation was
+applied to select the regularization parameter.
+
+The LASSO model achieved an F1 score of 0.9134, representing
+an improvement of 0.0494 over the initial logistic regression
+model. This suggests that additional linguistic features,
+combined with regularization, improved classification performance.
+
+A Random Forest model was then trained using 500 decision
+trees and nine candidate variables at each split.
+
+The Random Forest achieved the highest validation F1 score
+of 0.9213, with precision of 0.9007 and recall of 0.9429.
+
+It correctly identified 363 of the 385 content-relevant
+posts and 130 of the 170 content-irrelevant posts.
+
+**Model Selection**
+
+The Random Forest outperformed the LASSO model by 0.0079
+in validation F1 score.
+
+A further experiment using a minimum terminal node size
+of five resulted in a lower validation F1 score of 0.9142.
+
+Therefore, the original Random Forest model was selected
+as the best-performing configuration among those tested.
+
+The selected model used 500 trees, nine candidate variables
+per split, and a minimum terminal node size of one.
+
+**Conclusion**
+
+The results demonstrate that incorporating a larger set of
+linguistic features and investigating alternative classification
+algorithms improved predictive performance compared with the
+initial baseline.
+
+Random Forest achieved the highest observed validation F1 score
+of 0.9213 and was selected for predicting the labels of the
+unseen test dataset.
+
+However, the differences between the strongest models were
+relatively small, and performance on the withheld test labels
+cannot be guaranteed from validation results alone.
+
+## Question 2: Model Complexity, Overfitting and the Bias-Variance Trade-off
+### Step 8: Investigating Random Forest Model Complexity
+
+```{r task-c-rf-complexity}
+# Define a reusable F1 score function
+calculate_f1 <- function(actual, predicted) {
+
+  actual <- as.character(actual)
+  predicted <- as.character(predicted)
+
+  TP <- sum(
+    actual == "Content-relevant" &
+      predicted == "Content-relevant",
+    na.rm = TRUE
+  )
+
+  FP <- sum(
+    actual == "Content-irrelevant" &
+      predicted == "Content-relevant",
+    na.rm = TRUE
+  )
+
+  FN <- sum(
+    actual == "Content-relevant" &
+      predicted == "Content-irrelevant",
+    na.rm = TRUE
+  )
+
+  if (2 * TP + FP + FN == 0) {
+    return(0)
+  }
+
+  return(2 * TP / (2 * TP + FP + FN))
+}
+
+# Different levels of Random Forest complexity
+node_sizes <- c(1, 3, 5, 10, 20, 50, 100)
+
+# Evaluate each complexity level
+rf_complexity_results <- do.call(
+  rbind,
+  lapply(node_sizes, function(n) {
+
+    set.seed(5145)
+
+    model <- randomForest(
+      x = rf_train_x,
+      y = train_ready$label,
+      ntree = 300,
+      mtry = 9,
+      nodesize = n
+    )
+
+    # In-sample predictions
+    training_predictions <- predict(
+      model,
+      newdata = rf_train_x
+    )
+
+    # Out-of-bag predictions
+    oob_predictions <- model$predicted
+
+    # Calculate performance
+    data.frame(
+      Node_Size = n,
+
+      Training_F1 = calculate_f1(
+        train_ready$label,
+        training_predictions
+      ),
+
+      OOB_F1 = calculate_f1(
+        train_ready$label,
+        oob_predictions
+      )
+    )
+  })
+)
+
+# Display results
+rf_complexity_results <- rf_complexity_results %>%
+  mutate(
+    Training_F1 = round(Training_F1, 4),
+    OOB_F1 = round(OOB_F1, 4)
+  )
+
+cat("Random Forest Complexity Results:\n")
+
+print(rf_complexity_results)
+
+# Identify the best complexity using OOB performance
+best_node_size <- rf_complexity_results$Node_Size[
+  which.max(rf_complexity_results$OOB_F1)
+]
+
+cat("\nBest node size based on OOB F1:",
+    best_node_size, "\n")
+
+# Prepare results for visualisation
+rf_complexity_long <- rf_complexity_results %>%
+  tidyr::pivot_longer(
+    cols = c(Training_F1, OOB_F1),
+    names_to = "Dataset",
+    values_to = "F1_Score"
+  )
+
+# Visualise the relationship between complexity and F1
+ggplot(
+  rf_complexity_long,
+  aes(
+    x = Node_Size,
+    y = F1_Score,
+    colour = Dataset
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_x_log10(breaks = node_sizes) +
+  labs(
+    title = "Random Forest Model Complexity and F1 Score",
+    subtitle = "Training Performance vs Out-of-Bag Performance",
+    x = "Minimum Terminal Node Size (nodesize)",
+    y = "F1 Score",
+    colour = "Evaluation"
+  ) +
+  theme_minimal()
+```
+
+### Step 9: Evaluating the Tuned Random Forest
+
+```{r task-c-tuned-random-forest}
+# Train Random Forest using the selected node size
+set.seed(5145)
+
+rf_tuned_model <- randomForest(
+  x = rf_train_x,
+  y = train_ready$label,
+  ntree = 500,
+  mtry = 9,
+  nodesize = 5,
+  importance = TRUE
+)
+
+# Generate validation predictions
+rf_tuned_predictions <- predict(
+  rf_tuned_model,
+  newdata = rf_validation_x,
+  type = "class"
+)
+
+# Display confusion matrix
+cat("Tuned Random Forest Confusion Matrix:\n")
+
+print(
+  table(
+    Actual = validation_ready$label,
+    Predicted = rf_tuned_predictions
+  )
+)
+
+# Calculate validation F1
+rf_tuned_f1 <- calculate_f1(
+  validation_ready$label,
+  rf_tuned_predictions
+)
+
+# Calculate OOB F1 for both Random Forest models
+original_oob_f1 <- calculate_f1(
+  train_ready$label,
+  rf_model$predicted
+)
+
+tuned_oob_f1 <- calculate_f1(
+  train_ready$label,
+  rf_tuned_model$predicted
+)
+
+# Compare original and tuned models
+cat("\nRandom Forest Comparison:\n")
+
+rf_tuning_comparison <- data.frame(
+  Model = c(
+    "Original Random Forest (Node Size 1)",
+    "Tuned Random Forest (Node Size 5)"
+  ),
+  OOB_F1 = round(
+    c(original_oob_f1, tuned_oob_f1),
+    4
+  ),
+  Validation_F1 = round(
+    c(rf_f1, rf_tuned_f1),
+    4
+  )
+)
+
+print(rf_tuning_comparison)
+
+# Compare all classification models
+cat("\nUpdated Model Rankings:\n")
+
+final_model_comparison <- data.frame(
+  Model = c(
+    "Majority-Class Baseline",
+    "Logistic Regression",
+    "LASSO Logistic Regression",
+    "Original Random Forest",
+    "Tuned Random Forest"
+  ),
+  F1_Score = round(
+    c(
+      majority_f1,
+      f1_score,
+      lasso_f1,
+      rf_f1,
+      rf_tuned_f1
+    ),
+    4
+  )
+)
+
+print(
+  final_model_comparison %>%
+    arrange(desc(F1_Score))
+)
+```
+### Interpretation of Results
+
+**Investigation of Model Complexity**
+
+The relationship between model complexity and predictive performance
+was investigated by varying the minimum terminal node size (nodesize)
+of the Random Forest classifier.
+
+Seven node sizes were evaluated: 1, 3, 5, 10, 20, 50, and 100.
+Each model was trained using 300 decision trees and nine candidate
+predictors at each split.
+
+Training F1 scores and out-of-bag (OOB) F1 scores were calculated
+for each configuration. OOB predictions provide an estimate of
+generalisation performance using observations excluded from the
+training sample of individual trees.
+
+**Overfitting**
+
+At node sizes 1 and 3, the Random Forest achieved a training F1
+score of 1.0000, indicating perfect classification of the training
+observations.
+
+However, the corresponding OOB F1 scores were 0.8988 and 0.8963.
+
+The considerable difference between training and OOB performance
+suggests that the highly complex models fit the training data
+much more closely than they generalise to unseen observations.
+
+This behaviour provides evidence of overfitting.
+
+**Underfitting**
+
+Increasing the minimum terminal node size produces simpler trees
+because each terminal node must contain more observations.
+
+As node size increased from 1 to 100, the training F1 score
+decreased from 1.0000 to 0.9133.
+
+The OOB F1 score also decreased slightly, reaching 0.8924
+at node size 100.
+
+This suggests that excessive simplification may reduce the
+model's ability to capture useful patterns. However, because
+the changes in OOB F1 were relatively small, the results do
+not provide strong evidence of severe underfitting.
+
+**Bias-Variance Trade-off**
+
+The visualisation illustrates the trade-off between model
+flexibility and generalisation performance.
+
+Smaller node sizes allow more complex decision boundaries,
+resulting in very high training performance but a substantial
+gap between training and OOB F1 scores.
+
+Larger node sizes constrain model flexibility and reduce
+training performance. Although this reduces the performance
+gap, it does not necessarily improve OOB performance.
+
+The highest OOB F1 score in the 300-tree experiment was
+0.8989 at node size 5. However, this was only 0.0001 higher
+than the score at node size 1, indicating that the difference
+was negligible.
+
+**Final Model Complexity Selection**
+
+To further evaluate the selected complexity, two Random Forest
+configurations were compared using 500 trees.
+
+The original model, with node size 1, achieved an OOB F1
+score of 0.8984 and a validation F1 score of 0.9213.
+
+The alternative model, with node size 5, achieved an OOB F1
+score of 0.8965 and a validation F1 score of 0.9142.
+
+Therefore, the original Random Forest with node size 1 was
+retained because it achieved slightly better performance
+on both evaluation measures in the 500-tree comparison.
+
+**Conclusion**
+
+The analysis demonstrates that increasing model complexity
+improves training performance but does not guarantee better
+generalisation.
+
+Very small node sizes resulted in near-perfect training
+classification, while OOB F1 remained approximately 0.90.
+
+Although larger node sizes reduced the difference between
+training and OOB performance, they did not produce a meaningful
+improvement in generalisation.
+
+Based on the configurations investigated, the Random Forest
+with 500 trees, nine candidate variables per split, and a
+minimum terminal node size of one was selected as the final
+classification model.
+
+Its validation F1 score of 0.9213 was the highest among the
+models tested. However, this result does not guarantee the
+same performance on the unseen test dataset.
+
+## Question 3: Predicting Forum Post Labels
+
+### Step 1: Importing and Inspecting the Test Dataset
+
+```{r task-c-test-data-inspection}
+# Import the independent test dataset
+test_ind <- readr::read_csv(
+  "Task_C_Datasets/forum_ind_test.csv",
+  show_col_types = FALSE
+)
+
+# Import the dependent test dataset
+test_dep <- readr::read_csv(
+  "Task_C_Datasets/forum_dep_test.csv",
+  show_col_types = FALSE
+)
+
+# Check dataset dimensions
+cat("Test independent dimensions:", dim(test_ind), "\n")
+cat("Test dependent dimensions:", dim(test_dep), "\n")
+
+# Verify feature columns
+cat(
+  "\nFeature columns match training:",
+  identical(names(test_ind), names(train_ind)),
+  "\n"
+)
+
+# Verify IDs match across test files
+cat(
+  "Test IDs aligned:",
+  identical(test_ind$Unique_ID, test_dep$Unique_ID),
+  "\n"
+)
+
+# Check duplicated and missing IDs
+cat(
+  "Duplicate test IDs:",
+  sum(duplicated(test_ind$Unique_ID)),
+  "\n"
+)
+
+cat(
+  "Missing test IDs:",
+  sum(is.na(test_ind$Unique_ID)),
+  "\n"
+)
+
+# Examine the original test labels
+cat("\nOriginal test label distribution:\n")
+print(table(test_dep$label, useNA = "ifany"))
+
+# Identify missing predictor values
+test_missing <- sort(
+  colSums(is.na(test_ind)),
+  decreasing = TRUE
+)
+
+cat("\nTest features with missing values:\n")
+
+print(
+  head(test_missing[test_missing > 0], 20)
+)
+
+# Check for categorical values not present in training
+for (column in c("unit_faculty", "demographic_sex")) {
+
+  unseen_values <- setdiff(
+    unique(na.omit(as.character(test_ind[[column]]))),
+    unique(na.omit(as.character(train_ready[[column]])))
+  )
+
+  cat(
+    "\nUnseen categories in", column, ":",
+    if (length(unseen_values) == 0) {
+      "None"
+    } else {
+      paste(unseen_values, collapse = ", ")
+    },
+    "\n"
+  )
+}
+
+# Display first five test records
+cat("\nFirst five test records:\n")
+
+print(
+  test_ind %>%
+    select(
+      Unique_ID,
+      WC,
+      Analytic,
+      Clout,
+      unit_faculty,
+      demographic_sex
+    ) %>%
+    head(5)
+)
+```
+### Step 2: Generating and Exporting Test Predictions
+
+```{r task-c-final-test-predictions}
+# Prepare test predictors
+rf_test_x <- test_ind %>%
+  select(-Unique_ID)
+
+# Identify complete test observations
+complete_test_rows <- complete.cases(rf_test_x)
+
+cat("Complete test observations:",
+    sum(complete_test_rows), "\n")
+
+cat("Incomplete test observations:",
+    sum(!complete_test_rows), "\n")
+
+cat("Incomplete row positions:",
+    which(!complete_test_rows), "\n")
+
+# Verify the incomplete observation is entirely empty
+stopifnot(
+  sum(!complete_test_rows) == 1,
+  all(is.na(test_ind[!complete_test_rows, ]))
+)
+
+# Retain complete observations for Random Forest prediction
+rf_test_valid <- rf_test_x[complete_test_rows, ]
+
+# Match categorical levels with training
+for (column in c("unit_faculty", "demographic_sex")) {
+
+  rf_test_valid[[column]] <- factor(
+    rf_test_valid[[column]],
+    levels = levels(rf_train_x[[column]])
+  )
+}
+
+# Confirm there are no missing or unseen predictor values
+stopifnot(!anyNA(rf_test_valid))
+
+# Predict using the original best-performing Random Forest
+test_predictions <- predict(
+  rf_model,
+  newdata = rf_test_valid,
+  type = "class"
+)
+
+# Create submission using the original dependent test file
+test_submission <- test_dep
+
+# Populate predicted labels for complete observations
+test_submission$label <- NA_character_
+
+test_submission$label[complete_test_rows] <-
+  as.character(test_predictions)
+
+# Use training majority class for the entirely empty observation
+majority_label <- names(
+  sort(table(train_ready$label), decreasing = TRUE)
+)[1]
+
+test_submission$label[!complete_test_rows] <- majority_label
+
+# Verify original structure is preserved
+stopifnot(
+  nrow(test_submission) == nrow(test_dep),
+  identical(names(test_submission), names(test_dep)),
+  identical(test_submission$Unique_ID, test_dep$Unique_ID),
+  !anyNA(test_submission$label)
+)
+
+# Display final prediction distribution
+cat("\nPredicted test label distribution:\n")
+print(table(test_submission$label))
+
+# Save the submission CSV
+output_file <- "Chowdary_36402893_forum_label_test.csv"
+
+readr::write_csv(
+  test_submission,
+  output_file,
+  na = ""
+)
+
+# Verify the saved file
+cat("\nCSV created successfully:",
+    file.exists(output_file), "\n")
+
+cat("Output file:", output_file, "\n")
+
+cat("Rows:", nrow(test_submission), "\n")
+cat("Columns:", ncol(test_submission), "\n")
+
+# Display first five predictions
+print(head(test_submission, 5))
+```
+### Step 3: Verifying the Final Prediction File
+
+```{r task-c-verify-submission}
+# Read the saved prediction file
+saved_predictions <- readr::read_csv(
+  "Chowdary_36402893_forum_label_test.csv",
+  show_col_types = FALSE
+)
+
+# Check submission requirements
+submission_checks <- data.frame(
+  Requirement = c(
+    "Correct number of rows",
+    "Correct column names",
+    "Original IDs preserved",
+    "No missing predictions",
+    "Valid classification labels"
+  ),
+
+  Passed = c(
+    nrow(saved_predictions) == nrow(test_dep),
+
+    identical(
+      names(saved_predictions),
+      names(test_dep)
+    ),
+
+    identical(
+      saved_predictions$Unique_ID,
+      test_dep$Unique_ID
+    ),
+
+    !anyNA(saved_predictions$label) &&
+      all(nzchar(trimws(saved_predictions$label))),
+
+    all(
+      saved_predictions$label %in%
+        levels(train_ready$label)
+    )
+  )
+)
+
+# Display verification results
+print(submission_checks)
+
+# Check whether every requirement passed
+cat(
+  "\nAll submission checks passed:",
+  all(submission_checks$Passed),
+  "\n"
+)
+
+# Display the saved prediction distribution
+cat("\nSaved prediction distribution:\n")
+print(table(saved_predictions$label))
+```
+
+### Interpretation of Results
+
+**Test Dataset Preparation**
+
+The objective of Question 3 was to predict whether previously
+unlabelled university discussion forum posts were content-relevant
+or content-irrelevant.
+
+The independent test dataset contained 556 observations and
+96 columns, including the Unique_ID identifier.
+
+The dependent test dataset contained 556 observations, with
+all ground-truth labels withheld.
+
+Initial verification confirmed that the feature columns were
+consistent with the training dataset, the test identifiers were
+aligned across both files, and no duplicate identifiers existed.
+
+**Handling Missing Data**
+
+Data quality inspection identified one completely empty
+observation at row 316, including a missing Unique_ID and
+missing predictor values.
+
+The remaining 555 observations contained complete predictor
+information and were suitable for classification.
+
+Because the assignment required the original number of rows
+and columns to be preserved, the empty observation was retained.
+
+For this observation, the majority class from the training
+dataset, Content-relevant, was assigned as a fallback label.
+
+This fallback was not a prediction derived from the Random
+Forest model, since no predictor information was available.
+
+**Model Selection and Prediction**
+
+The original Random Forest classifier was selected because
+it achieved the highest validation F1 score among the
+evaluated models.
+
+The selected configuration consisted of 500 decision trees,
+nine candidate predictors at each split, and a minimum
+terminal node size of one.
+
+The model achieved a validation F1 score of 0.9213,
+demonstrating strong performance on the separate
+validation dataset.
+
+The trained Random Forest was applied to the 555 complete
+test observations.
+
+Together with the fallback classification for the empty
+observation, labels were populated for all 556 test records.
+
+**Prediction Results**
+
+The final prediction dataset contained:
+
+- 313 posts classified as Content-relevant.
+- 243 posts classified as Content-irrelevant.
+
+These values represent predicted classifications rather
+than verified ground-truth labels.
+
+Since the actual test labels were withheld, precision,
+recall, accuracy, and F1 score could not be calculated
+for the test dataset.
+
+**CSV File Generation and Verification**
+
+The prediction results were saved using the required
+filename:
+
+Chowdary_36402893_forum_label_test.csv
+
+The output file preserved the original two-column structure,
+consisting of Unique_ID and label.
+
+Verification confirmed that:
+
+- The original 556 rows were preserved.
+- The original column names were unchanged.
+- The original Unique_ID values were retained.
+- No predicted labels were missing.
+- Every predicted label belonged to a valid class.
+
+All five submission verification checks returned TRUE.
+
+**Conclusion**
+
+The Random Forest classifier was successfully applied to
+the unseen test dataset, and the required prediction CSV
+was generated and verified.
+
+The selected model achieved a validation F1 score of 0.9213,
+making it the strongest-performing configuration among
+those evaluated in this analysis.
+
+However, its performance on the test dataset remains
+unknown until the withheld ground-truth labels are released.
+
+The final CSV contains the required classifications
+and is ready for submission.
